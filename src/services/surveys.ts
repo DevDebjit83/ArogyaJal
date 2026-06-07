@@ -5,6 +5,7 @@ export type WaterBodyAssessment = {
   ph: string
   turbidity: string
   tds: string
+  conductivity: string
   rank?: number
 }
 

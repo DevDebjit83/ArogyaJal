@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,8 +23,21 @@ import {
   AlertTriangle, 
   XCircle,
   TrendingUp,
-  FileText
+  FileText,
+  Brain,
+  Activity,
+  Loader2,
+  Zap
 } from 'lucide-react';
+import { 
+  predictOutbreak, 
+  getRiskLevelColor, 
+  getProbabilityColor, 
+  getSeverityColor,
+  MLServiceUnavailableError,
+  type MLPredictionResult,
+  type WaterBodyMLInput 
+} from '@/services/mlPredictionService';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/lib/supabase';
 import {
@@ -86,6 +99,12 @@ const GovDashboard = () => {
   const [reportSurvey, setReportSurvey] = useState<any | null>(null);
   const [reportSurveyOpen, setReportSurveyOpen] = useState(false);
   const [ashaWorkersMap, setAsHAWorkersMap] = useState<Record<string, string>>({});
+
+  // ML Prediction States
+  const [mlPrediction, setMlPrediction] = useState<MLPredictionResult | null>(null);
+  const [mlLoading, setMlLoading] = useState(false);
+  const [mlError, setMlError] = useState<string | null>(null);
+  const [reportConductivityValues, setReportConductivityValues] = useState<Record<number, string>>({});
   const [waterBodiesMap, setWaterBodiesMap] = useState<Record<number, string>>({
     1: 'Rabindra Sarobar Lake',
     2: 'Subhash Sarobar Lake',
@@ -366,7 +385,69 @@ const GovDashboard = () => {
   const handleGenerateReport = (survey: any) => {
     setReportSurvey(survey);
     setReportSurveyOpen(true);
+    setMlPrediction(null);
+    setMlError(null);
+    setMlLoading(false);
+    // Initialize conductivity values for each water body
+    const condValues: Record<number, string> = {};
+    if (survey.survey_data.waterBodyAssessments) {
+      survey.survey_data.waterBodyAssessments.forEach((wb: any, idx: number) => {
+        condValues[idx] = wb.conductivity || '450';
+      });
+    }
+    setReportConductivityValues(condValues);
   };
+
+  const handleRunMLAnalysis = useCallback(async () => {
+    if (!reportSurvey) return;
+    setMlLoading(true);
+    setMlError(null);
+    setMlPrediction(null);
+
+    try {
+      const waterParams: WaterBodyMLInput[] = (reportSurvey.survey_data.waterBodyAssessments || []).map((wb: any, idx: number) => ({
+        wid: Number(wb.wid) || 0,
+        ph: parseFloat(wb.ph) || 7.0,
+        turbidity: parseFloat(wb.turbidity) || 1.0,
+        tds: parseFloat(wb.tds) || 300,
+        conductivity: parseFloat(reportConductivityValues[idx] || wb.conductivity || '450') || 450,
+      }));
+
+      // If no water body data, create a default entry
+      if (waterParams.length === 0) {
+        waterParams.push({ ph: 7.0, turbidity: 1.0, tds: 300, conductivity: 450 });
+      }
+
+      const result = await predictOutbreak(
+        waterParams,
+        {
+          diarrhoea: reportSurvey.survey_data.symptoms.diarrhoea || 0,
+          abdominalPain: reportSurvey.survey_data.symptoms.abdominalPain || 0,
+          dehydrationWeakness: reportSurvey.survey_data.symptoms.dehydrationWeakness || 0,
+          vomiting: reportSurvey.survey_data.symptoms.vomiting || 0,
+          fever: reportSurvey.survey_data.symptoms.fever || 0,
+          skinRashes: reportSurvey.survey_data.symptoms.skinRashes || 0,
+        },
+        reportSurvey.survey_data.surveyDate,
+        {
+          municipality: reportSurvey.survey_data.municipality,
+          ward_no: reportSurvey.survey_data.wardNo,
+          booth_no: reportSurvey.survey_data.boothNo,
+          total_people_surveyed: reportSurvey.total_people,
+        }
+      );
+
+      setMlPrediction(result);
+    } catch (err: any) {
+      if (err instanceof MLServiceUnavailableError) {
+        setMlError('ML prediction service is not running. Please start the Python ML service (cd ml_service && python main.py)');
+      } else {
+        setMlError(err.message || 'Failed to run ML analysis');
+      }
+    } finally {
+      setMlLoading(false);
+    }
+  }, [reportSurvey, reportConductivityValues]);
 
   // Welcome Screen (If no municipality is selected)
   if (!selectedMunicipalityId && !loading) {
@@ -1129,6 +1210,34 @@ const GovDashboard = () => {
                     </TableBody>
                   </Table>
                 </div>
+
+                {/* Conductivity Values (Editable for ML Model) */}
+                {reportSurvey.survey_data.waterBodyAssessments && reportSurvey.survey_data.waterBodyAssessments.length > 0 && (
+                  <div className="mt-3 p-3 bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800 rounded-lg">
+                    <p className="text-xs font-bold text-indigo-700 dark:text-indigo-400 mb-2 flex items-center gap-1">
+                      <Zap className="h-3.5 w-3.5" /> Conductivity Values (Required for ML Analysis)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {reportSurvey.survey_data.waterBodyAssessments.map((wb: any, idx: number) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <span className="text-xs text-muted-foreground flex-shrink-0 w-32 truncate">
+                            {waterBodiesMap[Number(wb.wid)] || `Water Body #${wb.wid}`}
+                          </span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            className="flex-1 h-7 px-2 text-xs border rounded bg-white dark:bg-slate-900 font-mono"
+                            placeholder="µS/cm"
+                            value={reportConductivityValues[idx] || ''}
+                            onChange={(e) => setReportConductivityValues(prev => ({ ...prev, [idx]: e.target.value }))}
+                          />
+                          <span className="text-xs text-muted-foreground">µS/cm</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Risk & Directives */}
@@ -1185,6 +1294,148 @@ const GovDashboard = () => {
                   </div>
                 );
               })()}
+
+              {/* Section III: AI-Powered Disease Surveillance Report */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b pb-1">
+                  <h3 className="text-sm font-bold uppercase tracking-wide text-slate-900 dark:text-white flex items-center gap-2">
+                    <Brain className="h-4 w-4 text-indigo-600" />
+                    III. AI-Powered Disease Surveillance Report
+                  </h3>
+                  {!mlPrediction && (
+                    <Button
+                      size="sm"
+                      className="no-print bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-8"
+                      onClick={handleRunMLAnalysis}
+                      disabled={mlLoading}
+                    >
+                      {mlLoading ? (
+                        <><Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Analyzing...</>
+                      ) : (
+                        <><Activity className="h-3.5 w-3.5 mr-1.5" /> Run Disease Surveillance Analysis</>
+                      )}
+                    </Button>
+                  )}
+                </div>
+
+                {mlError && (
+                  <div className="p-3 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-700 dark:text-red-400">
+                    <p className="font-bold">⚠ Analysis Error</p>
+                    <p className="mt-1">{mlError}</p>
+                  </div>
+                )}
+
+                {mlLoading && (
+                  <div className="flex items-center justify-center py-8">
+                    <div className="text-center space-y-3">
+                      <Loader2 className="h-8 w-8 animate-spin text-indigo-600 mx-auto" />
+                      <p className="text-sm text-muted-foreground">Running ensemble ML analysis (LightGBM + XGBoost)...</p>
+                    </div>
+                  </div>
+                )}
+
+                {!mlPrediction && !mlLoading && !mlError && (
+                  <p className="text-xs text-muted-foreground italic py-4 text-center">
+                    Click "Run Disease Surveillance Analysis" to generate AI-powered outbreak predictions using the ArogyaJal ML Model.
+                  </p>
+                )}
+
+                {mlPrediction && (
+                  <div className="space-y-4 animate-fade-in">
+                    {/* Outbreak Probability Gauge */}
+                    <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-lg border">
+                      <div className="flex items-center justify-between mb-3">
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">7-Day Outbreak Probability</p>
+                          <p className="text-4xl font-black mt-1" style={{ color: getProbabilityColor(mlPrediction.outbreak_probability) }}>
+                            {mlPrediction.outbreak_probability.toFixed(1)}%
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1">Risk Level</p>
+                          <Badge className={`${getRiskLevelColor(mlPrediction.risk_level)} text-sm px-3 py-1`}>
+                            {mlPrediction.risk_level}
+                          </Badge>
+                        </div>
+                      </div>
+                      {/* Progress bar */}
+                      <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-3 overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all duration-1000 ease-out"
+                          style={{
+                            width: `${Math.min(mlPrediction.outbreak_probability, 100)}%`,
+                            backgroundColor: getProbabilityColor(mlPrediction.outbreak_probability)
+                          }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+                        <span>0% (Safe)</span>
+                        <span>Threshold: {(mlPrediction.threshold_used * 100).toFixed(1)}%</span>
+                        <span>100% (Critical)</span>
+                      </div>
+                    </div>
+
+                    {/* Forecast Statement */}
+                    <div className={`p-4 border rounded-lg ${
+                      mlPrediction.risk_level === 'Critical' ? 'border-red-300 bg-red-50/50 dark:bg-red-950/20 dark:border-red-800' :
+                      mlPrediction.risk_level === 'High' ? 'border-orange-300 bg-orange-50/50 dark:bg-orange-950/20 dark:border-orange-800' :
+                      mlPrediction.risk_level === 'Medium' ? 'border-amber-300 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800' :
+                      'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/20 dark:border-emerald-800'
+                    }`}>
+                      <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-1">Forecast Statement</p>
+                      <p className="text-sm leading-relaxed font-medium">{mlPrediction.forecast_statement}</p>
+                    </div>
+
+                    {/* Contributing Factors */}
+                    {mlPrediction.contributing_factors.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Contributing Risk Factors</p>
+                        <div className="space-y-2">
+                          {mlPrediction.contributing_factors.map((factor, idx) => (
+                            <div key={idx} className="flex items-start gap-3 p-2.5 border rounded-lg bg-white dark:bg-slate-950">
+                              <Badge className={`${getSeverityColor(factor.severity)} border-none text-[10px] flex-shrink-0 mt-0.5`}>
+                                {factor.severity.toUpperCase()}
+                              </Badge>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-bold">{factor.factor}: <span className="font-mono">{factor.value}</span></p>
+                                <p className="text-xs text-muted-foreground mt-0.5">{factor.detail}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Recommended Actions */}
+                    <div className="space-y-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Recommended Actions</p>
+                      <div className="border rounded-lg overflow-hidden">
+                        <ol className="divide-y">
+                          {mlPrediction.recommended_actions.map((action, idx) => (
+                            <li key={idx} className="px-3 py-2 text-xs flex items-start gap-2">
+                              <span className="font-bold text-indigo-600 dark:text-indigo-400 flex-shrink-0">{idx + 1}.</span>
+                              <span className={action.startsWith('IMMEDIATE') || action.startsWith('SPECIFIC') ? 'font-semibold' : ''}>
+                                {action}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    </div>
+
+                    {/* Model Metadata */}
+                    <div className="flex flex-wrap gap-3 text-[10px] text-muted-foreground pt-2 border-t">
+                      <span>Model: ArogyaJal EWS v{mlPrediction.model_version}</span>
+                      <span>•</span>
+                      <span>Ensemble: LightGBM ({(mlPrediction.ensemble_weights.lightgbm * 100).toFixed(0)}%) + XGBoost ({(mlPrediction.ensemble_weights.xgboost * 100).toFixed(0)}%)</span>
+                      <span>•</span>
+                      <span>Threshold: {(mlPrediction.threshold_used * 100).toFixed(1)}%</span>
+                      <span>•</span>
+                      <span>Generated: {new Date(mlPrediction.timestamp).toLocaleString()}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Signature Box */}
               <div className="pt-8 border-t border-dashed flex justify-between text-xs font-medium">

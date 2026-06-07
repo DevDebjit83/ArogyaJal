@@ -6,6 +6,7 @@ import {
   dashboardController,
   adminController,
 } from '../controllers/index.mjs';
+import { mlController } from '../controllers/ml.controller.mjs';
 import {
   authenticate,
   requireAsha,
@@ -40,6 +41,10 @@ export function createApiRouter() {
 
   // Admin / scheduled job trigger
   router.post('/admin/summaries/refresh', authenticate, requireGov, adminController.refreshSummaries);
+
+  // ML Prediction
+  router.post('/ml/predict', authenticate, requirePublicOrGov, mlController.predict);
+  router.get('/ml/health', mlController.healthCheck);
 
   router.get('/health', (_req, res) => {
     res.json({ status: 'ok', service: 'arogya-jal-api', version: '1.0.0' });

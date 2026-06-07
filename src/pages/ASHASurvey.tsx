@@ -275,7 +275,7 @@ const ASHASurvey = () => {
     setWaterBodiesLimitError("");
     setWaterBodyAssessments(prev => [
       ...prev,
-      { wid: 0, ph: "", turbidity: "", tds: "", rank: prev.length + 1 }
+      { wid: 0, ph: "", turbidity: "", tds: "", conductivity: "", rank: prev.length + 1 }
     ]);
   };
 
@@ -913,6 +913,21 @@ const ASHASurvey = () => {
                                     placeholder="TDS (mg/L)"
                                     value={assessment.tds}
                                     onChange={(e) => handleCardFieldChange(index, 'tds', e.target.value)}
+                                    required
+                                  />
+                                </div>
+
+                                {/* Conductivity */}
+                                <div className="space-y-2">
+                                  <Label htmlFor={`conductivity-input-${index}`}>Conductivity (µS/cm)</Label>
+                                  <Input
+                                    id={`conductivity-input-${index}`}
+                                    type="number"
+                                    step="0.1"
+                                    min="0"
+                                    placeholder="Conductivity (µS/cm)"
+                                    value={assessment.conductivity}
+                                    onChange={(e) => handleCardFieldChange(index, 'conductivity', e.target.value)}
                                     required
                                   />
                                 </div>
